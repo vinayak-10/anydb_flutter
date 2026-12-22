@@ -32,6 +32,18 @@ class SqliteHelper {
     return;
   }
 
+  static Future<void> removeRaw(String dbName, String key) async {
+    return;
+  }
+
+  static Future<void> removeAll(String dbName, List<String> keys) async {
+    return;
+  }
+
+  static Future<void> removeAllRaw(String dbName, List<String> keys) async {
+    return;
+  }
+
   static Future<void> clear(String dbName) async {
     return;
   }
@@ -67,6 +79,20 @@ class SqliteHelper {
     String keyName,
   ) async {
     return;
+  }
+
+  static Future<int> recomputeBusinessKeys(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    return 0;
+  }
+
+  static Future<int> recomputeBusinessKeysRaw(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    return 0;
   }
 
   static Future<List<Map<String, dynamic>>> getAllRaw(String dbName) async {

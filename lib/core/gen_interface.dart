@@ -81,6 +81,25 @@ abstract class GenInterface {
     return null;
   }
 
+  dynamic invokeValue({
+    required String method,
+    required Map<String, dynamic> parameters,
+  }) {
+    return null;
+  }
+
+  /// Fast-path value invocation operating directly on a raw record map
+  /// without inflating child editor components. Components may override
+  /// this to avoid expensive per-record allocations during batch scans.
+  dynamic invokeValueFromRaw({
+    required Map<String, dynamic> recordMap,
+    required String method,
+    required Map<String, dynamic> parameters,
+  }) {
+    populate(recordMap);
+    return invokeValue(method: method, parameters: parameters);
+  }
+
   Map<String, dynamic> get() {
     return {"Unknown": "Undefined"};
   }

@@ -19,6 +19,7 @@ class SqliteHelper {
 
     _db = sql.sqlite3.open(dbPath);
     _db!.execute('PRAGMA journal_mode=WAL;');
+    _db!.execute('PRAGMA busy_timeout = 5000;');
     _db!.execute('PRAGMA synchronous=NORMAL;');
     _db!.execute('PRAGMA cache_size = -128000;');
     _db!.execute('PRAGMA temp_store = MEMORY;');
@@ -292,6 +293,21 @@ class SqliteHelper {
 
   static Future<void> remove(String dbName, String key) async {
     if (kIsWeb) return;
+    try {
+      await IsolateWorker.instance.execute('dbRemoveSingle', {
+        'dbName': dbName,
+        'id': key,
+      });
+    } catch (e) {
+      debugPrint(
+        "SqliteHelper.remove Isolate error, falling back to direct delete: $e",
+      );
+      await removeRaw(dbName, key);
+    }
+  }
+
+  static Future<void> removeRaw(String dbName, String key) async {
+    if (kIsWeb) return;
     final db = await _database;
     final tableName = _fileService.sanitizeName(dbName);
     await initTable(dbName);
@@ -303,6 +319,48 @@ class SqliteHelper {
       key,
     ]);
     await updateLatestWriteTimestamp(dbName);
+  }
+
+  static Future<void> removeAll(String dbName, List<String> keys) async {
+    if (kIsWeb || keys.isEmpty) return;
+    try {
+      await IsolateWorker.instance.execute('dbRemoveAll', {
+        'dbName': dbName,
+        'ids': keys,
+      });
+    } catch (e) {
+      debugPrint(
+        "SqliteHelper.removeAll Isolate error, falling back to direct batch delete: $e",
+      );
+      await removeAllRaw(dbName, keys);
+    }
+  }
+
+  static Future<void> removeAllRaw(String dbName, List<String> keys) async {
+    if (kIsWeb || keys.isEmpty) return;
+    final db = await _database;
+    final tableName = _fileService.sanitizeName(dbName);
+    await initTable(dbName);
+    await initTimestampsTable();
+
+    db.execute('BEGIN TRANSACTION');
+    try {
+      final stmt = db.prepare('DELETE FROM "$tableName" WHERE id = ?');
+      final stmtTs = db.prepare(
+        'DELETE FROM "record_timestamps" WHERE db_name = ? AND id = ?',
+      );
+      for (final key in keys) {
+        stmt.execute([key]);
+        stmtTs.execute([dbName, key]);
+      }
+      stmt.dispose();
+      stmtTs.dispose();
+      db.execute('COMMIT');
+      await updateLatestWriteTimestamp(dbName);
+    } catch (e) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
   static Future<void> clear(String dbName) async {
@@ -406,6 +464,76 @@ class SqliteHelper {
       'INSERT OR REPLACE INTO "schema_configurations" (schema_name, business_unique_key) VALUES (?, ?)',
       [schemaName, keyName],
     );
+  }
+
+  static Future<int> recomputeBusinessKeys(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    if (kIsWeb) return 0;
+    try {
+      return await IsolateWorker.instance.execute<int>(
+        'dbRecomputeBusinessKeys',
+        {'dbName': dbName, 'businessKeyName': businessKeyName},
+      );
+    } catch (e) {
+      debugPrint(
+        "SqliteHelper.recomputeBusinessKeys Isolate error, falling back to direct update: $e",
+      );
+      return await recomputeBusinessKeysRaw(dbName, businessKeyName);
+    }
+  }
+
+  static Future<int> recomputeBusinessKeysRaw(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    if (kIsWeb) return 0;
+    final db = await _database;
+    final tableName = _fileService.sanitizeName(dbName);
+    await initTable(dbName);
+
+    final rows = db.select(
+      'SELECT id, business_key_value, value FROM "$tableName"',
+    );
+    int updatedCount = 0;
+
+    db.execute('BEGIN TRANSACTION');
+    try {
+      final stmt = db.prepare(
+        'UPDATE "$tableName" SET business_key_value = ? WHERE id = ?',
+      );
+      for (final row in rows) {
+        final id = row['id'] as String;
+        final currentKey = row['business_key_value'] as String?;
+        final valueStr = row['value'] as String?;
+        if (valueStr == null) continue;
+        try {
+          final decoded = jsonDecode(valueStr);
+          if (decoded is Map) {
+            final newKey = _extractBusinessKeyValueSync(
+              businessKeyName,
+              Map<String, dynamic>.from(decoded),
+              id,
+            );
+            if (newKey != currentKey) {
+              stmt.execute([newKey, id]);
+              updatedCount++;
+            }
+          }
+        } catch (e) {
+          debugPrint(
+            "SqliteHelper.recomputeBusinessKeysRaw skipped row $id: $e",
+          );
+        }
+      }
+      stmt.dispose();
+      db.execute('COMMIT');
+    } catch (e) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+    return updatedCount;
   }
 
   static Future<List<Map<String, dynamic>>> getAllRaw(String dbName) async {

@@ -85,10 +85,12 @@ class SimpleAccount extends GenInterface {
 
   @override
   void populate(Map<String, dynamic> jsonDb) {
-    if (jsonDb.containsKey(name)) {
-      final data = jsonDb[name] as Map<String, dynamic>;
-      if (data.isNotEmpty) {
-        values = data.values.first as List<dynamic>;
+    values = [];
+    componentsArray = [];
+    if (jsonDb.containsKey(name) && jsonDb[name] is Map) {
+      final data = Map<String, dynamic>.from(jsonDb[name] as Map);
+      if (data.isNotEmpty && data.values.first is List) {
+        values = List<dynamic>.from(data.values.first as List);
         _prepareComponents();
       }
     }
@@ -153,15 +155,80 @@ class SimpleAccount extends GenInterface {
 
   int getLastTransactionTime() {
     final dateField = id2name("Transaction-Date");
-    if (componentsArray.isNotEmpty && dateField.isNotEmpty) {
-      final lastVal =
-          componentsArray[0].fetch().values.first as Map<String, dynamic>;
-      if (lastVal.containsKey(dateField)) {
-        final d = lastVal[dateField];
-        return d is int ? d : (int.tryParse(d.toString()) ?? 0);
+    if (componentsArray.isEmpty || dateField.isEmpty) return 0;
+
+    int maxTs = 0;
+    for (final comp in componentsArray) {
+      final val = comp.fetch().values.first;
+      if (val is! Map || !val.containsKey(dateField)) continue;
+      final d = val[dateField];
+      int ts = 0;
+      if (d is num) {
+        ts = d.toInt();
+      } else if (d is String) {
+        final trimmed = d.trim();
+        ts =
+            int.tryParse(trimmed) ??
+            DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
+            0;
       }
+      if (ts > maxTs) maxTs = ts;
     }
-    return 0;
+    return maxTs;
+  }
+
+  @override
+  dynamic invokeValue({
+    required String method,
+    required Map<String, dynamic> parameters,
+  }) {
+    if (method == 'get-last-transaction-time') {
+      final ts = getLastTransactionTime();
+      return ts > 0 ? ts : null;
+    }
+    if (method == 'get-dues') {
+      return calculateDues();
+    }
+    return null;
+  }
+
+  @override
+  dynamic invokeValueFromRaw({
+    required Map<String, dynamic> recordMap,
+    required String method,
+    required Map<String, dynamic> parameters,
+  }) {
+    if (method == 'get-last-transaction-time') {
+      final dateField = id2name("Transaction-Date");
+      if (dateField.isEmpty) return null;
+      final rawAccount = recordMap[name];
+      if (rawAccount is! Map || rawAccount.isEmpty) return null;
+      final rawList = rawAccount.values.first;
+      if (rawList is! List || rawList.isEmpty) return null;
+
+      int maxTs = 0;
+      for (final item in rawList) {
+        if (item is! Map || !item.containsKey(dateField)) continue;
+        final d = item[dateField];
+        int ts = 0;
+        if (d is num) {
+          ts = d.toInt();
+        } else if (d is String) {
+          final trimmed = d.trim();
+          ts =
+              int.tryParse(trimmed) ??
+              DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
+              0;
+        }
+        if (ts > maxTs) maxTs = ts;
+      }
+      return maxTs > 0 ? maxTs : null;
+    }
+    return super.invokeValueFromRaw(
+      recordMap: recordMap,
+      method: method,
+      parameters: parameters,
+    );
   }
 
   String getLastTransactionDate() {

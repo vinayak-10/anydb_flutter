@@ -642,19 +642,22 @@ bool _recordMatchesFilter(Map<String, dynamic> record, String filter) {
 
   if (filter == 'Active') {
     if (meta == null) return true;
-    final time = meta['time'] ?? {};
+    final time = meta['time'];
+    if (time is! Map) return true;
     return !time.containsKey('a') && !time.containsKey('d');
   }
 
   if (filter == 'Archived') {
     if (meta == null) return false;
-    final time = meta['time'] ?? {};
+    final time = meta['time'];
+    if (time is! Map) return false;
     return time.containsKey('a');
   }
 
   if (filter == 'Deleted') {
     if (meta == null) return false;
-    final time = meta['time'] ?? {};
+    final time = meta['time'];
+    if (time is! Map) return false;
     return time.containsKey('d');
   }
 
@@ -685,6 +688,14 @@ Future<dynamic> _executeDbTask(
       await SqliteHelper.setBusinessUniqueKeyRaw(schemaName, keyName);
       return null;
 
+    case 'dbRecomputeBusinessKeys':
+      final String dbName = params['dbName'];
+      final String businessKeyName = params['businessKeyName'];
+      return await SqliteHelper.recomputeBusinessKeysRaw(
+        dbName,
+        businessKeyName,
+      );
+
     case 'dbUpdateSingle':
       final String dbName = params['dbName'];
       final String id = params['id'];
@@ -697,6 +708,25 @@ Future<dynamic> _executeDbTask(
       // Update isolate memory cache
       final tableCache = bgCache[dbName] ??= {};
       tableCache[id] = value;
+      return null;
+
+    case 'dbRemoveSingle':
+      final String dbName = params['dbName'];
+      final String id = params['id'];
+      await SqliteHelper.removeRaw(dbName, id);
+      bgCache[dbName]?.remove(id);
+      return null;
+
+    case 'dbRemoveAll':
+      final String dbName = params['dbName'];
+      final List<String> ids = List<String>.from(params['ids'] ?? []);
+      await SqliteHelper.removeAllRaw(dbName, ids);
+      final cache = bgCache[dbName];
+      if (cache != null) {
+        for (final id in ids) {
+          cache.remove(id);
+        }
+      }
       return null;
 
     case 'dbGetAll':
@@ -717,13 +747,22 @@ Future<dynamic> _executeDbTask(
         rawRecords = await SqliteHelper.getAllRawString(dbName);
       }
 
-      // 3. Populate background warm memory cache
+      // 3. Populate background warm memory cache (skip corrupt JSON rows safely)
       final Map<String, dynamic> tableCache = bgCache[dbName] ??= {};
       if (filter == 'Active') {
         tableCache.clear();
       }
+      final Map<String, String> rawById = {};
       for (var rec in rawRecords) {
-        tableCache[rec['id']!] = jsonDecode(rec['value']!);
+        final id = rec['id'];
+        final rawVal = rec['value'];
+        if (id == null || rawVal == null) continue;
+        try {
+          tableCache[id] = jsonDecode(rawVal);
+          rawById[id] = rawVal;
+        } catch (e) {
+          debugPrint("IsolateWorker[DB]: Skipping corrupt row '$id' in $dbName: $e");
+        }
       }
       if (filter == 'Archived' || filter == 'Deleted' || filter == 'All') {
         tableCache['__inactive_loaded__'] = 'true';
@@ -734,8 +773,8 @@ Future<dynamic> _executeDbTask(
       if (filter == 'Archived' || filter == 'Deleted') {
         final String tsKey = filter == 'Archived' ? 'a' : 'd';
         final List<MapEntry<String, int>> matched = [];
-        for (var rec in rawRecords) {
-          final id = rec['id']!;
+        for (final entry in rawById.entries) {
+          final id = entry.key;
           final val = tableCache[id];
           if (val is Map) {
             final mapVal = Map<String, dynamic>.from(val);
@@ -758,16 +797,16 @@ Future<dynamic> _executeDbTask(
             : (matchedCount * 0.30).round().clamp(100, matchedCount);
         final List<Map<String, String>> results = [];
         for (final entry in matched.take(limit)) {
-          final val = tableCache[entry.key];
-          if (val != null) {
-            results.add({'id': entry.key, 'value': jsonEncode(val)});
+          final rawVal = rawById[entry.key];
+          if (rawVal != null) {
+            results.add({'id': entry.key, 'value': rawVal});
           }
         }
         return results;
       }
 
       // 5. Determine boundary limit based on the filtered records
-      final int totalCount = rawRecords.length;
+      final int totalCount = rawById.length;
       final int limit = allRecords || totalCount <= 100
           ? totalCount
           : (totalCount * 0.30).round().clamp(100, totalCount);
@@ -779,12 +818,12 @@ Future<dynamic> _executeDbTask(
         filter: filter,
       );
 
-      // 7. Look up raw strings from cache map
+      // 7. Return original raw JSON strings without re-encoding
       final List<Map<String, String>> results = [];
       for (var id in recentIds) {
-        final val = tableCache[id];
-        if (val != null) {
-          results.add({'id': id, 'value': jsonEncode(val)});
+        final rawVal = rawById[id];
+        if (rawVal != null) {
+          results.add({'id': id, 'value': rawVal});
         }
       }
       return results;

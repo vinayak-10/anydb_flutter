@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'async_store.dart';
 import 'file_service.dart';
 import 'isolate_worker.dart';
+import 'sqlite_helper.dart';
 import 'package:path/path.dart' as p;
 
 abstract class StorageInterface {
@@ -14,7 +15,17 @@ abstract class StorageInterface {
     bool allRecords = false,
   });
   Future<void> add(String key, Map<String, dynamic> val);
+  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
+    for (final entry in items.entries) {
+      await add(entry.key, entry.value);
+    }
+  }
   Future<void> remove(String key);
+  Future<void> removeAll(List<String> keys) async {
+    for (final key in keys) {
+      await remove(key);
+    }
+  }
   Future<Map<String, dynamic>?> get(String key);
   Future<void> clear();
   Future<void> importData(List<dynamic> data);
@@ -54,8 +65,30 @@ class LocalStore extends StorageInterface {
   }
 
   @override
+  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
+    if (items.isEmpty) return;
+    final prefixed = <String, dynamic>{};
+    for (final entry in items.entries) {
+      prefixed['$_dbName:${entry.key}'] = entry.value;
+    }
+    await AsyncStore.updateAll(_dbName, prefixed);
+  }
+
+  @override
   Future<void> remove(String key) async {
     await AsyncStore.remove('$_dbName:$key');
+  }
+
+  @override
+  Future<void> removeAll(List<String> keys) async {
+    if (keys.isEmpty) return;
+    if (!kIsWeb) {
+      await SqliteHelper.removeAll(_dbName, keys);
+      return;
+    }
+    for (final key in keys) {
+      await AsyncStore.remove('$_dbName:$key');
+    }
   }
 
   @override
@@ -403,9 +436,23 @@ class StorageService {
     }
   }
 
+  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
+    if (items.isEmpty) return;
+    for (var s in _storages) {
+      await s.addAll(items);
+    }
+  }
+
   Future<void> remove(String key) async {
     for (var s in _storages) {
       await s.remove(key);
+    }
+  }
+
+  Future<void> removeAll(List<String> keys) async {
+    if (keys.isEmpty) return;
+    for (var s in _storages) {
+      await s.removeAll(keys);
     }
   }
 

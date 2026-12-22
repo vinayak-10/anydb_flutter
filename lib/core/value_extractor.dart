@@ -62,11 +62,13 @@ class ValueExtractor {
   List<dynamic> _functionFn(Map<String, dynamic> record) {
     List<dynamic> results = [];
     final recordValue = record.values.first;
+    if (recordValue is! Map) return results;
+    final recordMap = Map<String, dynamic>.from(recordValue);
     for (var content in values) {
       final GenInterface component = content['component'];
       final Map<String, dynamic> spec = content['schema'];
-      component.populate(recordValue);
-      final invoked = component.invoke(
+      final invoked = component.invokeValueFromRaw(
+        recordMap: recordMap,
         method: spec['what'] ?? '',
         parameters: spec['parameters'] ?? {},
       );
