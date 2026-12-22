@@ -685,14 +685,6 @@ Future<dynamic> _executeDbTask(
       await SqliteHelper.setBusinessUniqueKeyRaw(schemaName, keyName);
       return null;
 
-    case 'dbRecomputeBusinessKeys':
-      final String dbName = params['dbName'];
-      final String businessKeyName = params['businessKeyName'];
-      return await SqliteHelper.recomputeBusinessKeysRaw(
-        dbName,
-        businessKeyName,
-      );
-
     case 'dbUpdateSingle':
       final String dbName = params['dbName'];
       final String id = params['id'];

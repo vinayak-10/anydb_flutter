@@ -20,9 +20,6 @@ class ElementDb {
   late Meta metaService;
   EventTriggerService? _triggerService;
   bool initialized = false;
-  bool _startupEventsRan = false;
-  bool _startupEventsInFlight = false;
-  List<String> _lastFilter = const ["Active"];
   VoidCallback? onChanged;
   static void Function(int count)? onRecordMutated;
 
@@ -66,8 +63,7 @@ class ElementDb {
     );
 
     initialized = true;
-    _startupEventsRan = false;
-    _startupEventsInFlight = false;
+    _triggerService?.trigger('onDbStart');
     debugPrint("ElementDb.init: finished for $key");
   }
 
@@ -124,10 +120,10 @@ class ElementDb {
 
     // 1. Try __meta__.time.u
     final meta = val['__meta__'];
-    if (meta is Map && meta['time'] is Map) {
-      final time = meta['time'] as Map;
-      if (time['u'] is num) return (time['u'] as num).toInt();
-      if (time['c'] is num) return (time['c'] as num).toInt();
+    if (meta != null && meta['time'] != null) {
+      final time = meta['time'];
+      if (time['u'] != null) return time['u'] as int;
+      if (time['c'] != null) return time['c'] as int;
     }
 
     // 2. Try simple-account transaction dates
@@ -175,12 +171,13 @@ class ElementDb {
       return elements.length;
     }
 
-    _lastFilter = filter;
     elements = [];
-
     final allData = await storage.fetch(
       filter: filter.isNotEmpty ? filter.first : 'Active',
     );
+
+    // 1. Trigger Database Start (Ported from RN)
+    await _triggerService?.trigger('onDbStart', allData);
 
     // 2. Segregate/Filter records (Ported from RN)
     final filteredData = segregate(allData, types: filter);
@@ -190,21 +187,19 @@ class ElementDb {
 
     for (var data in filteredData) {
       final key = data.keys.first;
-      final rawVal = data.values.first;
-      if (rawVal is! Map) continue;
-      final val = Map<String, dynamic>.from(rawVal);
+      final val = data.values.first as Map<String, dynamic>;
 
       // Auto-purge logic for truly deleted items
       final meta = val['__meta__'];
-      if (meta is Map && meta['time'] is Map && meta['time']['d'] is num) {
-        final deleteTime = (meta['time']['d'] as num).toInt();
+      if (meta != null && meta['time'] != null && meta['time']['d'] != null) {
+        final deleteTime = meta['time']['d'] as int;
         if (now - deleteTime > purgeThreshold) {
           await storage.remove(key);
           continue;
         }
       }
 
-      final element = ElementModel.lazy(dbSchema, intf, {key: val});
+      final element = ElementModel.lazy(dbSchema, intf, data);
       elements.add(element);
     }
 
@@ -212,40 +207,7 @@ class ElementDb {
     elements.sort((a, b) => _getSortTime(b).compareTo(_getSortTime(a)));
 
     initialized = true;
-
-    // 3. Trigger Database Start once per DB open in the background so startup
-    // auto-archiving never blocks the initial list view render.
-    if (!_startupEventsRan && !_startupEventsInFlight && _triggerService != null) {
-      _runStartupEventsInBackground();
-    }
-
     return elements.length;
-  }
-
-  Future<void> _runStartupEventsInBackground() async {
-    if (_startupEventsRan || _startupEventsInFlight || _triggerService == null) {
-      return;
-    }
-    _startupEventsRan = true;
-    _startupEventsInFlight = true;
-    try {
-      final allRecordsData = await storage.fetch(
-        filter: 'All',
-        allRecords: true,
-      );
-      final bool changed = await _triggerService!.trigger(
-        'onDbStart',
-        allRecordsData,
-      );
-      if (changed) {
-        await initDb(forced: true, filter: _lastFilter);
-        onChanged?.call();
-      }
-    } catch (e, st) {
-      debugPrint("ElementDb.onDbStart background error: $e\n$st");
-    } finally {
-      _startupEventsInFlight = false;
-    }
   }
 
   Future<void> markArchive(
@@ -317,26 +279,18 @@ class ElementDb {
       'end',
     ];
     for (var entry in val.entries) {
-      if (entry.key == '__meta__') continue;
       final lowerKey = entry.key.toLowerCase();
-      final entryVal = entry.value;
       if (expiryKeywords.any((k) => lowerKey.contains(k))) {
-        if (entryVal is num) {
-          final ms = entryVal.toInt();
-          if (ms > 0) return DateTime.fromMillisecondsSinceEpoch(ms);
+        final entryVal = entry.value;
+        if (entryVal is int) {
+          return DateTime.fromMillisecondsSinceEpoch(entryVal);
         } else if (entryVal is String) {
-          final trimmed = entryVal.trim();
-          final parsed = int.tryParse(trimmed);
-          if (parsed != null && parsed > 0) {
+          final parsed = int.tryParse(entryVal);
+          if (parsed != null) {
             return DateTime.fromMillisecondsSinceEpoch(parsed);
           }
-          final dt = DateTime.tryParse(trimmed);
-          if (dt != null) return dt;
+          return DateTime.tryParse(entryVal);
         }
-      }
-      if (entryVal is Map) {
-        final nested = _getExpiryDate(Map<String, dynamic>.from(entryVal));
-        if (nested != null) return nested;
       }
     }
     return null;
@@ -391,10 +345,7 @@ class ElementDb {
 
           // Only perform validation if it's a completely different record (different physical key)
           if (activeKey != recordKey) {
-            final rawActiveVal = activeRecord.values.first;
-            final Map<String, dynamic> activeVal = rawActiveVal is Map
-                ? Map<String, dynamic>.from(rawActiveVal)
-                : <String, dynamic>{};
+            final activeVal = activeRecord.values.first as Map<String, dynamic>;
             final expiryDate = _getExpiryDate(activeVal);
 
             bool isExpiring = false;
@@ -409,18 +360,12 @@ class ElementDb {
 
             if (isExpiring) {
               // Expiring <= 30 days: Auto-archive the old active duplicate record
-              final Map<String, dynamic> activeMeta =
-                  activeVal['__meta__'] is Map
-                  ? Map<String, dynamic>.from(activeVal['__meta__'] as Map)
-                  : <String, dynamic>{};
-              final Map<String, dynamic> activeTime = activeMeta['time'] is Map
-                  ? Map<String, dynamic>.from(activeMeta['time'] as Map)
-                  : <String, dynamic>{};
-              activeTime['a'] = DateTime.now().millisecondsSinceEpoch;
-              activeMeta['time'] = activeTime;
-              activeVal['__meta__'] = activeMeta;
+              activeVal['__meta__'] ??= {};
+              activeVal['__meta__']['time'] ??= {};
+              activeVal['__meta__']['time']['a'] =
+                  DateTime.now().millisecondsSinceEpoch;
 
-              // Update old active record to archived
+              // Perform atomic updates: update old to archived
               await storage.add(activeKey, activeVal);
             } else {
               // Not expiring > 30 days (or no expiry date found): Block and notify user
@@ -441,17 +386,15 @@ class ElementDb {
     // a stale cached Excel file that omits the just-added record.
     // This mirrors the same pattern used by markArchive, markDelete, and restore.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final Map<String, dynamic> metaMap = recordValData['__meta__'] is Map
-        ? Map<String, dynamic>.from(recordValData['__meta__'] as Map)
-        : <String, dynamic>{};
-    final Map<String, dynamic> timeMap = metaMap['time'] is Map
-        ? Map<String, dynamic>.from(metaMap['time'] as Map)
-        : <String, dynamic>{};
-    if (!timeMap.containsKey('c')) timeMap['c'] = nowMs; // creation — set once
-    timeMap['u'] = nowMs; // modification — always update
-    metaMap['time'] = timeMap;
-    recordValData['__meta__'] = metaMap;
-    await storage.add(recordKey, recordValData);
+    if (recordVal is Map) {
+      final rv = recordVal as Map<String, dynamic>;
+      rv['__meta__'] ??= <String, dynamic>{};
+      rv['__meta__']['time'] ??= <String, dynamic>{};
+      final timeMap = rv['__meta__']['time'] as Map<String, dynamic>;
+      if (!timeMap.containsKey('c')) timeMap['c'] = nowMs; // creation — set once
+      timeMap['u'] = nowMs; // modification — always update
+    }
+    await storage.add(recordKey, recordVal);
 
     // Check if record already exists in local list to prevent duplicates
     int existingIdx = elements.indexWhere((e) => e.key == recordKey);
@@ -624,8 +567,6 @@ class ElementDb {
   }
 
   Future<void> close() async {
-    _startupEventsRan = false;
-    _startupEventsInFlight = false;
     await _triggerService?.trigger('onDbStop');
   }
 }

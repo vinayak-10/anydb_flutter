@@ -14,11 +14,6 @@ abstract class StorageInterface {
     bool allRecords = false,
   });
   Future<void> add(String key, Map<String, dynamic> val);
-  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
-    for (final entry in items.entries) {
-      await add(entry.key, entry.value);
-    }
-  }
   Future<void> remove(String key);
   Future<Map<String, dynamic>?> get(String key);
   Future<void> clear();
@@ -56,16 +51,6 @@ class LocalStore extends StorageInterface {
   @override
   Future<void> add(String key, Map<String, dynamic> val) async {
     await AsyncStore.update('$_dbName:$key', val);
-  }
-
-  @override
-  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
-    if (items.isEmpty) return;
-    final prefixed = <String, dynamic>{};
-    for (final entry in items.entries) {
-      prefixed['$_dbName:${entry.key}'] = entry.value;
-    }
-    await AsyncStore.updateAll(_dbName, prefixed);
   }
 
   @override
@@ -415,13 +400,6 @@ class StorageService {
   Future<void> add(String key, Map<String, dynamic> val) async {
     for (var s in _storages) {
       await s.add(key, val);
-    }
-  }
-
-  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
-    if (items.isEmpty) return;
-    for (var s in _storages) {
-      await s.addAll(items);
     }
   }
 

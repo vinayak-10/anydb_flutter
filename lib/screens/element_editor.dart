@@ -66,8 +66,17 @@ class _ElementEditorState extends State<ElementEditor> {
         actions: [
           TextButton.icon(
             onPressed: _save,
-            icon: const Icon(Icons.save),
-            label: const Text("SAVE", style: TextStyle(fontWeight: FontWeight.bold)),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF6B1524),
+            ),
+            icon: const Icon(Icons.save, color: Color(0xFF6B1524)),
+            label: const Text(
+              "SAVE",
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF6B1524),
+              ),
+            ),
           ),
         ],
       ),

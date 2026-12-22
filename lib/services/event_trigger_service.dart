@@ -32,7 +32,6 @@ class EventActionMatch extends EventPredicate {
     if (vals.isEmpty) return Future.error("No value extracted");
 
     final ts = _toTimestamp(vals[0]);
-    if (ts <= 0) return Future.error("No valid timestamp");
     final predicate = schema['parameter']['predicate'] ?? {};
     final now = DateTime.now();
 
@@ -70,12 +69,8 @@ class EventActionMatch extends EventPredicate {
 
   int _toTimestamp(dynamic val) {
     if (val is num) return val.toInt();
-    if (val is String) {
-      final trimmed = val.trim();
-      return int.tryParse(trimmed) ??
-          DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
-          0;
-    }
+    if (val is String)
+      return DateTime.tryParse(val)?.millisecondsSinceEpoch ?? 0;
     return 0;
   }
 }
@@ -115,78 +110,47 @@ class EventActionMeta extends EventPredicate {
   @override
   String getName() => "meta";
 
-  int? _parseTimestamp(dynamic val) {
-    int ts = 0;
-    if (val is num) {
-      ts = val.toInt();
-    } else if (val is String) {
-      final trimmed = val.trim();
-      ts =
-          int.tryParse(trimmed) ??
-          DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
-          0;
-    }
-    return ts > 0 ? ts : null;
-  }
-
-  bool lastWriteSucceeded = false;
-  Map<String, Map<String, dynamic>>? pendingWrites;
-
   @override
   Future<dynamic> execute(
     Map<String, dynamic> record,
     List<dynamic> prevResults,
   ) async {
-    lastWriteSucceeded = false;
-    if (what.isEmpty) return Future.error("Unsupported meta field");
-
-    int value2Update;
+    int value2Update = DateTime.now().millisecondsSinceEpoch;
     if (srcExtractor != null) {
       final vals = srcExtractor!.extract(record);
-      final parsed = vals.isNotEmpty ? _parseTimestamp(vals[0]) : null;
-      if (parsed == null) {
-        // Do not fall back to DateTime.now(), and do not abort later
-        // independent meta updates in the same action (e.g., time.update
-        // after a missing Registered On).
-        return null;
-      }
-      value2Update = parsed;
-    } else {
-      value2Update = DateTime.now().millisecondsSinceEpoch;
+      if (vals.isNotEmpty && vals[0] is num) value2Update = vals[0].toInt();
     }
 
     final key = record.keys.first;
-    final rawValue = record.values.first;
-    if (rawValue is! Map) return Future.error("Invalid record payload");
-    final valueO = Map<String, dynamic>.from(rawValue);
+    final valueO = Map<String, dynamic>.from(record.values.first);
     bool updated = false;
 
-    final Map<String, dynamic> meta = valueO['__meta__'] is Map
-        ? Map<String, dynamic>.from(valueO['__meta__'] as Map)
-        : <String, dynamic>{"time": <String, dynamic>{"c": 0, "u": 0}, "flags": <dynamic>[]};
-    final Map<String, dynamic> time = meta['time'] is Map
-        ? Map<String, dynamic>.from(meta['time'] as Map)
-        : <String, dynamic>{"c": 0, "u": 0};
+    if (!valueO.containsKey("__meta__")) {
+      valueO["__meta__"] = {
+        "time": {"c": 0, "u": 0},
+        "flags": [],
+      };
+      updated = true;
+    }
+
+    final meta = valueO["__meta__"] as Map<String, dynamic>;
+    final time = meta["time"] as Map<String, dynamic>;
 
     switch (what) {
       case "c":
-        if (!time.containsKey("a") &&
-            !time.containsKey("d") &&
-            time["c"] != value2Update) {
+        if (time["c"] != value2Update) {
           time["c"] = value2Update;
           updated = true;
         }
         break;
       case "u":
-        if (!time.containsKey("a") &&
-            !time.containsKey("d") &&
-            time["u"] != value2Update) {
+        if (time["u"] != value2Update) {
           time["u"] = value2Update;
           updated = true;
         }
         break;
       case "a":
-        if (!time.containsKey("a") && !time.containsKey("d")) {
+        if (!time.containsKey("a")) {
           time["a"] = value2Update;
           updated = true;
         }
@@ -200,20 +164,10 @@ class EventActionMeta extends EventPredicate {
     }
 
     if (updated) {
-      meta['time'] = time;
-      valueO['__meta__'] = meta;
-      if (pendingWrites != null) {
-        pendingWrites![key] = valueO;
-      } else {
-        await storage.add(key, valueO);
-      }
-      record[key] = valueO;
-      lastWriteSucceeded = true;
+      await storage.add(key, valueO);
       return value2Update;
     }
-    // Already up-to-date: do not abort subsequent predicates (e.g., time.update
-    // after time.create in "Update Meta Create & Update time").
-    return value2Update;
+    return Future.error("Not updated");
   }
 }
 
@@ -265,9 +219,8 @@ class EventAction {
   }
 
   Future<Map<String, dynamic>> executeAll(
-    List<Map<String, dynamic>>? records, {
-    Map<String, Map<String, dynamic>>? pendingWrites,
-  }) async {
+    List<Map<String, dynamic>>? records,
+  ) async {
     Map<String, dynamic> stats = {"success": 0, "failure": 0, "updated": false};
     if (records == null) return stats;
 
@@ -277,26 +230,12 @@ class EventAction {
 
       for (var pred in predicates) {
         try {
-          if (pred is EventActionMeta) {
-            pred.pendingWrites = pendingWrites;
-          }
           final res = await pred.execute(record, results);
           results.add(res);
-          if (pred is EventActionMeta && pred.lastWriteSucceeded) {
-            stats["updated"] = true;
-          } else if (pred is EventActionDelete) {
-            // Ensure a deleted record is never re-inserted by a pending write flush
-            final deletedKey = record.keys.isNotEmpty ? record.keys.first : null;
-            if (deletedKey != null) pendingWrites?.remove(deletedKey);
-            stats["updated"] = true;
-          }
+          stats["updated"] = true;
         } catch (e) {
           sequenceSuccess = false;
           break;
-        } finally {
-          if (pred is EventActionMeta) {
-            pred.pendingWrites = null;
-          }
         }
       }
 
@@ -350,35 +289,22 @@ class EventTriggerService {
     return result;
   }
 
-  Future<bool> trigger(
+  Future<void> trigger(
     String eventName, [
     List<Map<String, dynamic>>? records,
   ]) async {
     final actions = _triggers[eventName];
-    if (actions == null || actions.isEmpty) return false;
+    if (actions == null || actions.isEmpty) return;
 
     final targetRecords = records ?? await db.storage.fetch();
-    final pendingWrites = <String, Map<String, dynamic>>{};
-    bool anyUpdated = false;
 
     for (var action in actions) {
-      final result = await action.executeAll(
-        targetRecords,
-        pendingWrites: pendingWrites,
-      );
+      final result = await action.executeAll(targetRecords);
       if (result['updated'] == true) {
-        anyUpdated = true;
+        // If data was changed (meta update or delete), we might need to refresh DB
+        // But for now, we follow RN's lead which just logs results.
         debugPrint("EventTrigger: Action ${action.name} updated records.");
       }
     }
-
-    if (pendingWrites.isNotEmpty) {
-      await db.storage.addAll(pendingWrites);
-      debugPrint(
-        "EventTrigger: Flushed ${pendingWrites.length} record update(s) in a single batch.",
-      );
-    }
-
-    return anyUpdated || pendingWrites.isNotEmpty;
   }
 }
