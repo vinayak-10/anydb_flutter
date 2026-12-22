@@ -25,7 +25,7 @@ This file is the **summary and index**. Each session's full details live in `.ch
 | Item | Value |
 |------|-------|
 | **Branch** | `dev` |
-| **Last stable commit** | `c5f68b6` (fix(ui): restore group dividers, single-choice dropdown boxes for multi-select, and uniform field margins) |
+| **Last stable commit** | `632309a` (fix(archive): repair event auto-archive, manual archive views, and duplicate-entry archiving) |
 | **Flutter analyze** | 0 errors |
 | **Git remotes** | `local-server` (local) + `origin` (`git@github.com:vinayak-10/anydb_flutter.git`) |
 
@@ -35,6 +35,7 @@ This file is the **summary and index**. Each session's full details live in `.ch
 
 | Date | File | What Happened |
 |------|------|---------------|
+| 2026-12-22 | [session_20261222_chips_and_archive_fixes.md](.chat_context/session_20261222_chips_and_archive_fixes.md) | Restored `FilterChip` rendering for `multi-select` fields with compact shared-row alignment (`94b949d`); fixed event-based auto-archive (`invokeValue`, `get-last-transaction-time`, `onDbStart` once over all records), manual archive view filter preservation & `Archived`/`Deleted` isolation, and duplicate-entry auto-archive (`db.key` standardization, key backfill, recursive expiry lookup) (`632309a`). |
 | 2026-10-03 | [session_20261003_divider_and_multi_select_alignment.md](.chat_context/session_20261003_divider_and_multi_select_alignment.md) | Restored composite group divider lines (`const Divider(color: Colors.green, thickness: 1)`), converted single-choice multi-selects (`limit == 1`) to `DropdownButtonFormField` with `OutlineInputBorder()` for same-line height/baseline alignment (e.g. Age & Sex), and removed redundant nested horizontal padding from field editors. |
 | 2026-10-03 | [session_20261003_generic_layout_and_schema_titles.md](.chat_context/session_20261003_generic_layout_and_schema_titles.md) | Generic composite row layout (removed hardcoded name heuristics), hidden auto-computed meta editors on New Entry view, schema-driven record detail section titles (replaced hardcoded "PATIENT DETAILS" and "FINANCIAL ACCOUNT & RENEWAL"), and generic search hint. |
 | 2026-08-10 | [session_20260810_monthly_report_navigation_and_date_fix.md](.chat_context/session_20260810_monthly_report_navigation_and_date_fix.md) | Post-generation auto-navigation restored (`navigatorState` captured pre-await), `forceRebuild: true` on viewer push, Date column overwrite fix in isolate regeneration path (COUNTIF=0 → correct), `FeedbackToast` context-free messenger overloads. |
