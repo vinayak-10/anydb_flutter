@@ -14,6 +14,7 @@ import 'package:anydb_flutter/services/storage_service.dart';
 class _InMemoryStorageService extends StorageService {
   final Map<String, Map<String, dynamic>> records;
   final List<String> writtenKeys = [];
+  int addAllCalls = 0;
 
   _InMemoryStorageService(this.records);
 
@@ -29,6 +30,12 @@ class _InMemoryStorageService extends StorageService {
   Future<void> add(String key, Map<String, dynamic> val) async {
     writtenKeys.add(key);
     records[key] = val;
+  }
+
+  @override
+  Future<void> addAll(Map<String, Map<String, dynamic>> items) async {
+    addAllCalls++;
+    records.addAll(items);
   }
 
   @override
@@ -200,6 +207,35 @@ void main() {
       });
       expect(res2, isEmpty);
     });
+
+    test('invokeValueFromRaw reads max timestamp without inflating componentsArray', () {
+      final account = SimpleAccount();
+      account.init(_sampleAccountSchema(), null);
+      final older = DateTime(2025, 2, 1).millisecondsSinceEpoch;
+      final newer = DateTime(2025, 8, 20).millisecondsSinceEpoch;
+
+      final ts = account.invokeValueFromRaw(
+        recordMap: {
+          'Account': {
+            '1.0.0': [
+              {'Date': older},
+              {'Date': newer},
+            ],
+          },
+        },
+        method: 'get-last-transaction-time',
+        parameters: {'return': 'value'},
+      );
+      expect(ts, newer);
+      expect(account.componentsArray, isEmpty);
+
+      final missing = account.invokeValueFromRaw(
+        recordMap: {'Profile': {'Display Name': 'No Account'}},
+        method: 'get-last-transaction-time',
+        parameters: {'return': 'value'},
+      );
+      expect(missing, isNull);
+    });
   });
 
   group('EventTriggerService auto-archive', () {
@@ -273,7 +309,11 @@ void main() {
       );
 
       final records = await fakeStorage.fetch(filter: 'All', allRecords: true);
-      await service.trigger('onDbStart', records);
+      final changed = await service.trigger('onDbStart', records);
+      expect(changed, isTrue);
+      // All updates must be flushed in a single batch call (0 per-record add calls)
+      expect(fakeStorage.addAllCalls, 1);
+      expect(fakeStorage.writtenKeys, isEmpty);
 
       // old_visitor: time.u repaired to oldTx AND archived
       final oldMeta = fakeStorage.records['old_visitor']!['__meta__']['time'];
@@ -301,6 +341,14 @@ void main() {
           fakeStorage.records['deleted_old']!['__meta__']['time'];
       expect(deletedMeta.containsKey('a'), isFalse);
       expect(deletedMeta.containsKey('d'), isTrue);
+
+      // Second pass must be a no-op (returns false, 0 writes)
+      fakeStorage.addAllCalls = 0;
+      final refreshed = await fakeStorage.fetch(filter: 'All', allRecords: true);
+      final changedAgain = await service.trigger('onDbStart', refreshed);
+      expect(changedAgain, isFalse);
+      expect(fakeStorage.addAllCalls, 0);
+      expect(fakeStorage.writtenKeys, isEmpty);
     });
   });
 

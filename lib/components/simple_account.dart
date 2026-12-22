@@ -192,6 +192,45 @@ class SimpleAccount extends GenInterface {
     return null;
   }
 
+  @override
+  dynamic invokeValueFromRaw({
+    required Map<String, dynamic> recordMap,
+    required String method,
+    required Map<String, dynamic> parameters,
+  }) {
+    if (method == 'get-last-transaction-time') {
+      final dateField = id2name("Transaction-Date");
+      if (dateField.isEmpty) return null;
+      final rawAccount = recordMap[name];
+      if (rawAccount is! Map || rawAccount.isEmpty) return null;
+      final rawList = rawAccount.values.first;
+      if (rawList is! List || rawList.isEmpty) return null;
+
+      int maxTs = 0;
+      for (final item in rawList) {
+        if (item is! Map || !item.containsKey(dateField)) continue;
+        final d = item[dateField];
+        int ts = 0;
+        if (d is num) {
+          ts = d.toInt();
+        } else if (d is String) {
+          final trimmed = d.trim();
+          ts =
+              int.tryParse(trimmed) ??
+              DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
+              0;
+        }
+        if (ts > maxTs) maxTs = ts;
+      }
+      return maxTs > 0 ? maxTs : null;
+    }
+    return super.invokeValueFromRaw(
+      recordMap: recordMap,
+      method: method,
+      parameters: parameters,
+    );
+  }
+
   String getLastTransactionDate() {
     final ts = getLastTransactionTime();
     if (ts == 0) return "";

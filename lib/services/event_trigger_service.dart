@@ -130,6 +130,7 @@ class EventActionMeta extends EventPredicate {
   }
 
   bool lastWriteSucceeded = false;
+  Map<String, Map<String, dynamic>>? pendingWrites;
 
   @override
   Future<dynamic> execute(
@@ -201,7 +202,11 @@ class EventActionMeta extends EventPredicate {
     if (updated) {
       meta['time'] = time;
       valueO['__meta__'] = meta;
-      await storage.add(key, valueO);
+      if (pendingWrites != null) {
+        pendingWrites![key] = valueO;
+      } else {
+        await storage.add(key, valueO);
+      }
       record[key] = valueO;
       lastWriteSucceeded = true;
       return value2Update;
@@ -260,8 +265,9 @@ class EventAction {
   }
 
   Future<Map<String, dynamic>> executeAll(
-    List<Map<String, dynamic>>? records,
-  ) async {
+    List<Map<String, dynamic>>? records, {
+    Map<String, Map<String, dynamic>>? pendingWrites,
+  }) async {
     Map<String, dynamic> stats = {"success": 0, "failure": 0, "updated": false};
     if (records == null) return stats;
 
@@ -271,15 +277,26 @@ class EventAction {
 
       for (var pred in predicates) {
         try {
+          if (pred is EventActionMeta) {
+            pred.pendingWrites = pendingWrites;
+          }
           final res = await pred.execute(record, results);
           results.add(res);
-          if ((pred is EventActionMeta && pred.lastWriteSucceeded) ||
-              pred is EventActionDelete) {
+          if (pred is EventActionMeta && pred.lastWriteSucceeded) {
+            stats["updated"] = true;
+          } else if (pred is EventActionDelete) {
+            // Ensure a deleted record is never re-inserted by a pending write flush
+            final deletedKey = record.keys.isNotEmpty ? record.keys.first : null;
+            if (deletedKey != null) pendingWrites?.remove(deletedKey);
             stats["updated"] = true;
           }
         } catch (e) {
           sequenceSuccess = false;
           break;
+        } finally {
+          if (pred is EventActionMeta) {
+            pred.pendingWrites = null;
+          }
         }
       }
 
@@ -333,22 +350,35 @@ class EventTriggerService {
     return result;
   }
 
-  Future<void> trigger(
+  Future<bool> trigger(
     String eventName, [
     List<Map<String, dynamic>>? records,
   ]) async {
     final actions = _triggers[eventName];
-    if (actions == null || actions.isEmpty) return;
+    if (actions == null || actions.isEmpty) return false;
 
     final targetRecords = records ?? await db.storage.fetch();
+    final pendingWrites = <String, Map<String, dynamic>>{};
+    bool anyUpdated = false;
 
     for (var action in actions) {
-      final result = await action.executeAll(targetRecords);
+      final result = await action.executeAll(
+        targetRecords,
+        pendingWrites: pendingWrites,
+      );
       if (result['updated'] == true) {
-        // If data was changed (meta update or delete), we might need to refresh DB
-        // But for now, we follow RN's lead which just logs results.
+        anyUpdated = true;
         debugPrint("EventTrigger: Action ${action.name} updated records.");
       }
     }
+
+    if (pendingWrites.isNotEmpty) {
+      await db.storage.addAll(pendingWrites);
+      debugPrint(
+        "EventTrigger: Flushed ${pendingWrites.length} record update(s) in a single batch.",
+      );
+    }
+
+    return anyUpdated || pendingWrites.isNotEmpty;
   }
 }

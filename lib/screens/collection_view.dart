@@ -1392,6 +1392,8 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
 
   String _currentFilter = 'Active';
   bool _initialized = false;
+  bool _isInitializing = false;
+  bool _pendingForcedReload = false;
   final ScrollController _listScrollController = ScrollController();
   final List<ElementModel> _drafts = [];
   ElementModel? _selectedElementForDetail;
@@ -1512,40 +1514,72 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
   }
 
   Future<void> _init({bool forced = false}) async {
-    await widget.db.initDb(forced: forced, filter: [_currentFilter]);
+    if (_isInitializing) {
+      if (forced) _pendingForcedReload = true;
+      return;
+    }
+    _isInitializing = true;
 
-    // Retrieve business unique key name under db.key (with one-time migration from legacy schemaTitle key)
-    String? businessKey = await SqliteHelper.getBusinessUniqueKey(
-      widget.db.key,
-    );
-    if (businessKey == null || businessKey.isEmpty) {
+    try {
+      await widget.db.initDb(forced: forced, filter: [_currentFilter]);
+
+      // Retrieve business unique key name under db.key (fast indexed PK lookup).
+      // Any legacy schemaTitle -> db.key migration runs unawaited below so it
+      // never blocks the list view spinner.
+      final String? businessKey = await SqliteHelper.getBusinessUniqueKey(
+        widget.db.key,
+      );
+      _activeBusinessKeyName = businessKey;
+
+      final bool empty = await widget.db.isEmpty();
+      if (mounted) {
+        setState(() {
+          _isDbEmpty = empty;
+          _initialized = true;
+          if (_selectedElementForDetail != null) {
+            final matched = widget.db.elements.where(
+              (e) => e.key == _selectedElementForDetail!.key,
+            );
+            if (matched.isNotEmpty) {
+              _selectedElementForDetail = matched.first;
+            } else {
+              _selectedElementForDetail = null;
+            }
+          }
+        });
+      }
+
+      if (businessKey == null || businessKey.isEmpty) {
+        _migrateLegacyBusinessKeyIfNeeded();
+      }
+    } catch (e, st) {
+      debugPrint("DatabaseView._init error: $e\n$st");
+      if (mounted && !_initialized) {
+        setState(() {
+          _initialized = true;
+        });
+      }
+    } finally {
+      _isInitializing = false;
+      if (_pendingForcedReload && mounted) {
+        _pendingForcedReload = false;
+        _init(forced: true);
+      }
+    }
+  }
+
+  Future<void> _migrateLegacyBusinessKeyIfNeeded() async {
+    try {
       final legacyKey = await SqliteHelper.getBusinessUniqueKey(
         widget.schemaTitle,
       );
       if (legacyKey != null && legacyKey.isNotEmpty) {
-        businessKey = legacyKey;
+        _activeBusinessKeyName = legacyKey;
         await SqliteHelper.setBusinessUniqueKey(widget.db.key, legacyKey);
         await SqliteHelper.recomputeBusinessKeys(widget.db.key, legacyKey);
       }
-    }
-    _activeBusinessKeyName = businessKey;
-
-    final bool empty = await widget.db.isEmpty();
-    if (mounted) {
-      setState(() {
-        _isDbEmpty = empty;
-        _initialized = true;
-        if (_selectedElementForDetail != null) {
-          final matched = widget.db.elements.where(
-            (e) => e.key == _selectedElementForDetail!.key,
-          );
-          if (matched.isNotEmpty) {
-            _selectedElementForDetail = matched.first;
-          } else {
-            _selectedElementForDetail = null;
-          }
-        }
-      });
+    } catch (e) {
+      debugPrint("DatabaseView legacy business key migration error: $e");
     }
   }
 

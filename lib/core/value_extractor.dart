@@ -67,8 +67,8 @@ class ValueExtractor {
     for (var content in values) {
       final GenInterface component = content['component'];
       final Map<String, dynamic> spec = content['schema'];
-      component.populate(recordMap);
-      final invoked = component.invokeValue(
+      final invoked = component.invokeValueFromRaw(
+        recordMap: recordMap,
         method: spec['what'] ?? '',
         parameters: spec['parameters'] ?? {},
       );

@@ -21,6 +21,8 @@ class ElementDb {
   EventTriggerService? _triggerService;
   bool initialized = false;
   bool _startupEventsRan = false;
+  bool _startupEventsInFlight = false;
+  List<String> _lastFilter = const ["Active"];
   VoidCallback? onChanged;
   static void Function(int count)? onRecordMutated;
 
@@ -65,6 +67,7 @@ class ElementDb {
 
     initialized = true;
     _startupEventsRan = false;
+    _startupEventsInFlight = false;
     debugPrint("ElementDb.init: finished for $key");
   }
 
@@ -121,10 +124,10 @@ class ElementDb {
 
     // 1. Try __meta__.time.u
     final meta = val['__meta__'];
-    if (meta != null && meta['time'] != null) {
-      final time = meta['time'];
-      if (time['u'] != null) return time['u'] as int;
-      if (time['c'] != null) return time['c'] as int;
+    if (meta is Map && meta['time'] is Map) {
+      final time = meta['time'] as Map;
+      if (time['u'] is num) return (time['u'] as num).toInt();
+      if (time['c'] is num) return (time['c'] as num).toInt();
     }
 
     // 2. Try simple-account transaction dates
@@ -172,18 +175,8 @@ class ElementDb {
       return elements.length;
     }
 
+    _lastFilter = filter;
     elements = [];
-
-    // 1. Trigger Database Start once per DB open over ALL records
-    // (including oldest active records and deleted records for 5-day purge)
-    if (!_startupEventsRan && _triggerService != null) {
-      final allRecordsData = await storage.fetch(
-        filter: 'All',
-        allRecords: true,
-      );
-      await _triggerService!.trigger('onDbStart', allRecordsData);
-      _startupEventsRan = true;
-    }
 
     final allData = await storage.fetch(
       filter: filter.isNotEmpty ? filter.first : 'Active',
@@ -197,19 +190,21 @@ class ElementDb {
 
     for (var data in filteredData) {
       final key = data.keys.first;
-      final val = data.values.first as Map<String, dynamic>;
+      final rawVal = data.values.first;
+      if (rawVal is! Map) continue;
+      final val = Map<String, dynamic>.from(rawVal);
 
       // Auto-purge logic for truly deleted items
       final meta = val['__meta__'];
-      if (meta != null && meta['time'] != null && meta['time']['d'] != null) {
-        final deleteTime = meta['time']['d'] as int;
+      if (meta is Map && meta['time'] is Map && meta['time']['d'] is num) {
+        final deleteTime = (meta['time']['d'] as num).toInt();
         if (now - deleteTime > purgeThreshold) {
           await storage.remove(key);
           continue;
         }
       }
 
-      final element = ElementModel.lazy(dbSchema, intf, data);
+      final element = ElementModel.lazy(dbSchema, intf, {key: val});
       elements.add(element);
     }
 
@@ -217,7 +212,40 @@ class ElementDb {
     elements.sort((a, b) => _getSortTime(b).compareTo(_getSortTime(a)));
 
     initialized = true;
+
+    // 3. Trigger Database Start once per DB open in the background so startup
+    // auto-archiving never blocks the initial list view render.
+    if (!_startupEventsRan && !_startupEventsInFlight && _triggerService != null) {
+      _runStartupEventsInBackground();
+    }
+
     return elements.length;
+  }
+
+  Future<void> _runStartupEventsInBackground() async {
+    if (_startupEventsRan || _startupEventsInFlight || _triggerService == null) {
+      return;
+    }
+    _startupEventsRan = true;
+    _startupEventsInFlight = true;
+    try {
+      final allRecordsData = await storage.fetch(
+        filter: 'All',
+        allRecords: true,
+      );
+      final bool changed = await _triggerService!.trigger(
+        'onDbStart',
+        allRecordsData,
+      );
+      if (changed) {
+        await initDb(forced: true, filter: _lastFilter);
+        onChanged?.call();
+      }
+    } catch (e, st) {
+      debugPrint("ElementDb.onDbStart background error: $e\n$st");
+    } finally {
+      _startupEventsInFlight = false;
+    }
   }
 
   Future<void> markArchive(
@@ -597,6 +625,7 @@ class ElementDb {
 
   Future<void> close() async {
     _startupEventsRan = false;
+    _startupEventsInFlight = false;
     await _triggerService?.trigger('onDbStop');
   }
 }

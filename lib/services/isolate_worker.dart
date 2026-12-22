@@ -776,7 +776,7 @@ Future<dynamic> _executeDbTask(
 
       // 5. Determine boundary limit based on the filtered records
       final int totalCount = rawRecords.length;
-      final int limit = allRecords
+      final int limit = allRecords || totalCount <= 100
           ? totalCount
           : (totalCount * 0.30).round().clamp(100, totalCount);
 
