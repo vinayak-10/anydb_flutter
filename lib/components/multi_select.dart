@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/gen_interface.dart';
-import '../core/settings_provider.dart';
 
 class MultiSelect extends GenInterface {
   String name = "";
@@ -222,73 +220,65 @@ class _MultiSelectEditorState extends State<_MultiSelectEditor> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.limit == 1) {
-      return Consumer(
-        builder: (context, ref, child) {
-          final settings = ref.watch(settingsProvider);
-          final currentVal = _currentValues.isNotEmpty &&
-                  widget.allowed.contains(_currentValues.first)
-              ? _currentValues.first
-              : null;
-          return Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: MediaQuery.of(context).size.height * 0.005,
-            ),
-            child: DropdownButtonFormField<String>(
-              key: ValueKey("dropdown_${widget.label}_$currentVal"),
-              initialValue: currentVal,
-              style: TextStyle(
-                fontSize: settings.inputFontSize,
-                color: Colors.black87,
-              ),
-              decoration: InputDecoration(
-                labelText: widget.label,
-                border: const OutlineInputBorder(),
-                filled: true,
-                fillColor: Colors.grey[100],
-              ),
-              items: widget.allowed.map((String value) {
-                return DropdownMenuItem<String>(
-                  value: value,
-                  child: Text(value),
-                );
-              }).toList(),
-              onChanged: (val) {
-                setState(() {
-                  _currentValues = val != null ? [val] : [];
-                });
-                widget.onChanged(_currentValues);
-              },
-            ),
-          );
-        },
-      );
-    }
-
     return Padding(
       padding: EdgeInsets.symmetric(
         vertical: MediaQuery.of(context).size.height * 0.005,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.label, style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: widget.allowed.map((option) {
-              final isSelected = _currentValues.contains(option);
-              return FilterChip(
-                label: Text(option),
-                selected: isSelected,
-                onSelected: (selected) => _handleSelect(option, selected),
-                selectedColor: Colors.blue[100],
-                checkmarkColor: Colors.blue,
-              );
-            }).toList(),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 260;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.label,
+                style: isCompact
+                    ? Theme.of(context).textTheme.labelMedium
+                    : Theme.of(context).textTheme.labelLarge,
+              ),
+              SizedBox(height: isCompact ? 2 : 8),
+              Wrap(
+                spacing: isCompact ? 4 : 8,
+                runSpacing: 4,
+                children: widget.allowed.map((option) {
+                  final isSelected = _currentValues.contains(option);
+                  return FilterChip(
+                    label: Text(
+                      option,
+                      style: isCompact
+                          ? TextStyle(
+                              fontSize: 12,
+                              fontWeight: isSelected
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            )
+                          : null,
+                    ),
+                    selected: isSelected,
+                    onSelected: (selected) => _handleSelect(option, selected),
+                    selectedColor: Colors.blue[100],
+                    checkmarkColor: Colors.blue,
+                    showCheckmark: !isCompact,
+                    visualDensity:
+                        isCompact ? VisualDensity.compact : null,
+                    materialTapTargetSize: isCompact
+                        ? MaterialTapTargetSize.shrinkWrap
+                        : null,
+                    labelPadding: isCompact
+                        ? const EdgeInsets.symmetric(horizontal: 4)
+                        : null,
+                    padding: isCompact
+                        ? const EdgeInsets.symmetric(horizontal: 2)
+                        : null,
+                    side: isCompact && isSelected
+                        ? const BorderSide(color: Colors.blue)
+                        : null,
+                  );
+                }).toList(),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

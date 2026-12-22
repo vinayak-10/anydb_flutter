@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../core/gen_interface.dart';
 import '../core/widget_factory.dart';
+import 'multi_select.dart';
+import 'text_number.dart';
 
 class Composite extends GenInterface {
   String name = "";
@@ -322,28 +324,49 @@ class _CompositeEditorState extends State<_CompositeEditor> {
               ),
             );
           } else {
+            final hasMultiSelect = visibleGroup.any(
+              (c) => c.getType() == 'multi-select',
+            );
+            final hasCompactNumber = visibleGroup.any((c) {
+              if (c is TextNumber) {
+                final max = c.oSchema?['maxsize'];
+                final maxInt = max is int
+                    ? max
+                    : int.tryParse(max?.toString() ?? '');
+                return maxInt != null && maxInt <= 3;
+              }
+              return false;
+            });
+
             groupContent = Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: visibleGroup
-                  .map(
-                    (c) => Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4.0,
-                        ),
-                        child: c.editor(
-                          key: ValueKey(c.getName()),
-                          onChanged: (val) => widget.onChanged(),
-                          cbNotifyParent: _handleNotifyParent,
-                          frefs: widget.frefs,
-                          index: widget.index,
-                          autoFocus: widget.autoFocus,
-                          refresh: widget.refresh,
-                        ),
-                      ),
+              crossAxisAlignment: hasMultiSelect
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              children: visibleGroup.map((c) {
+                int flex = 1;
+                if (hasCompactNumber &&
+                    c is MultiSelect &&
+                    c.allowed.length >= 3) {
+                  flex = 2;
+                }
+                return Expanded(
+                  flex: flex,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4.0,
                     ),
-                  )
-                  .toList(),
+                    child: c.editor(
+                      key: ValueKey(c.getName()),
+                      onChanged: (val) => widget.onChanged(),
+                      cbNotifyParent: _handleNotifyParent,
+                      frefs: widget.frefs,
+                      index: widget.index,
+                      autoFocus: widget.autoFocus,
+                      refresh: widget.refresh,
+                    ),
+                  ),
+                );
+              }).toList(),
             );
           }
 
