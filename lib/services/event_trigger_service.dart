@@ -32,6 +32,7 @@ class EventActionMatch extends EventPredicate {
     if (vals.isEmpty) return Future.error("No value extracted");
 
     final ts = _toTimestamp(vals[0]);
+    if (ts <= 0) return Future.error("No valid timestamp");
     final predicate = schema['parameter']['predicate'] ?? {};
     final now = DateTime.now();
 
@@ -69,8 +70,12 @@ class EventActionMatch extends EventPredicate {
 
   int _toTimestamp(dynamic val) {
     if (val is num) return val.toInt();
-    if (val is String)
-      return DateTime.tryParse(val)?.millisecondsSinceEpoch ?? 0;
+    if (val is String) {
+      final trimmed = val.trim();
+      return int.tryParse(trimmed) ??
+          DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
+          0;
+    }
     return 0;
   }
 }
@@ -110,47 +115,77 @@ class EventActionMeta extends EventPredicate {
   @override
   String getName() => "meta";
 
+  int? _parseTimestamp(dynamic val) {
+    int ts = 0;
+    if (val is num) {
+      ts = val.toInt();
+    } else if (val is String) {
+      final trimmed = val.trim();
+      ts =
+          int.tryParse(trimmed) ??
+          DateTime.tryParse(trimmed)?.millisecondsSinceEpoch ??
+          0;
+    }
+    return ts > 0 ? ts : null;
+  }
+
+  bool lastWriteSucceeded = false;
+
   @override
   Future<dynamic> execute(
     Map<String, dynamic> record,
     List<dynamic> prevResults,
   ) async {
-    int value2Update = DateTime.now().millisecondsSinceEpoch;
+    lastWriteSucceeded = false;
+    if (what.isEmpty) return Future.error("Unsupported meta field");
+
+    int value2Update;
     if (srcExtractor != null) {
       final vals = srcExtractor!.extract(record);
-      if (vals.isNotEmpty && vals[0] is num) value2Update = vals[0].toInt();
+      final parsed = vals.isNotEmpty ? _parseTimestamp(vals[0]) : null;
+      if (parsed == null) {
+        // Do not fall back to DateTime.now(), and do not abort later
+        // independent meta updates in the same action (e.g., time.update
+        // after a missing Registered On).
+        return null;
+      }
+      value2Update = parsed;
+    } else {
+      value2Update = DateTime.now().millisecondsSinceEpoch;
     }
 
     final key = record.keys.first;
-    final valueO = Map<String, dynamic>.from(record.values.first);
+    final rawValue = record.values.first;
+    if (rawValue is! Map) return Future.error("Invalid record payload");
+    final valueO = Map<String, dynamic>.from(rawValue);
     bool updated = false;
 
-    if (!valueO.containsKey("__meta__")) {
-      valueO["__meta__"] = {
-        "time": {"c": 0, "u": 0},
-        "flags": [],
-      };
-      updated = true;
-    }
-
-    final meta = valueO["__meta__"] as Map<String, dynamic>;
-    final time = meta["time"] as Map<String, dynamic>;
+    final Map<String, dynamic> meta = valueO['__meta__'] is Map
+        ? Map<String, dynamic>.from(valueO['__meta__'] as Map)
+        : <String, dynamic>{"time": <String, dynamic>{"c": 0, "u": 0}, "flags": <dynamic>[]};
+    final Map<String, dynamic> time = meta['time'] is Map
+        ? Map<String, dynamic>.from(meta['time'] as Map)
+        : <String, dynamic>{"c": 0, "u": 0};
 
     switch (what) {
       case "c":
-        if (time["c"] != value2Update) {
+        if (!time.containsKey("a") &&
+            !time.containsKey("d") &&
+            time["c"] != value2Update) {
           time["c"] = value2Update;
           updated = true;
         }
         break;
       case "u":
-        if (time["u"] != value2Update) {
+        if (!time.containsKey("a") &&
+            !time.containsKey("d") &&
+            time["u"] != value2Update) {
           time["u"] = value2Update;
           updated = true;
         }
         break;
       case "a":
-        if (!time.containsKey("a")) {
+        if (!time.containsKey("a") && !time.containsKey("d")) {
           time["a"] = value2Update;
           updated = true;
         }
@@ -164,10 +199,16 @@ class EventActionMeta extends EventPredicate {
     }
 
     if (updated) {
+      meta['time'] = time;
+      valueO['__meta__'] = meta;
       await storage.add(key, valueO);
+      record[key] = valueO;
+      lastWriteSucceeded = true;
       return value2Update;
     }
-    return Future.error("Not updated");
+    // Already up-to-date: do not abort subsequent predicates (e.g., time.update
+    // after time.create in "Update Meta Create & Update time").
+    return value2Update;
   }
 }
 
@@ -232,7 +273,10 @@ class EventAction {
         try {
           final res = await pred.execute(record, results);
           results.add(res);
-          stats["updated"] = true;
+          if ((pred is EventActionMeta && pred.lastWriteSucceeded) ||
+              pred is EventActionDelete) {
+            stats["updated"] = true;
+          }
         } catch (e) {
           sequenceSuccess = false;
           break;

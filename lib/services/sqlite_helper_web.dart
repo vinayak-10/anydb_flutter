@@ -69,6 +69,20 @@ class SqliteHelper {
     return;
   }
 
+  static Future<int> recomputeBusinessKeys(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    return 0;
+  }
+
+  static Future<int> recomputeBusinessKeysRaw(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    return 0;
+  }
+
   static Future<List<Map<String, dynamic>>> getAllRaw(String dbName) async {
     return [];
   }

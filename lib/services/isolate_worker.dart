@@ -685,6 +685,14 @@ Future<dynamic> _executeDbTask(
       await SqliteHelper.setBusinessUniqueKeyRaw(schemaName, keyName);
       return null;
 
+    case 'dbRecomputeBusinessKeys':
+      final String dbName = params['dbName'];
+      final String businessKeyName = params['businessKeyName'];
+      return await SqliteHelper.recomputeBusinessKeysRaw(
+        dbName,
+        businessKeyName,
+      );
+
     case 'dbUpdateSingle':
       final String dbName = params['dbName'];
       final String id = params['id'];
@@ -729,20 +737,57 @@ Future<dynamic> _executeDbTask(
         tableCache['__inactive_loaded__'] = 'true';
       }
 
-      // 4. Determine boundary limit based on the filtered records
+      // 4. For Archived / Deleted, filter by exact status BEFORE applying limit
+      // so Deleted records cannot crowd out Archived records (and vice versa).
+      if (filter == 'Archived' || filter == 'Deleted') {
+        final String tsKey = filter == 'Archived' ? 'a' : 'd';
+        final List<MapEntry<String, int>> matched = [];
+        for (var rec in rawRecords) {
+          final id = rec['id']!;
+          final val = tableCache[id];
+          if (val is Map) {
+            final mapVal = Map<String, dynamic>.from(val);
+            if (_recordMatchesFilter(mapVal, filter)) {
+              final meta = mapVal['__meta__'];
+              final time = meta is Map ? meta['time'] : null;
+              int sortTs = 0;
+              if (time is Map) {
+                final candidate = time[tsKey] ?? time['u'] ?? time['c'];
+                if (candidate is num) sortTs = candidate.toInt();
+              }
+              matched.add(MapEntry(id, sortTs));
+            }
+          }
+        }
+        matched.sort((a, b) => b.value.compareTo(a.value));
+        final int matchedCount = matched.length;
+        final int limit = allRecords || matchedCount <= 100
+            ? matchedCount
+            : (matchedCount * 0.30).round().clamp(100, matchedCount);
+        final List<Map<String, String>> results = [];
+        for (final entry in matched.take(limit)) {
+          final val = tableCache[entry.key];
+          if (val != null) {
+            results.add({'id': entry.key, 'value': jsonEncode(val)});
+          }
+        }
+        return results;
+      }
+
+      // 5. Determine boundary limit based on the filtered records
       final int totalCount = rawRecords.length;
       final int limit = allRecords
           ? totalCount
           : (totalCount * 0.30).round().clamp(100, totalCount);
 
-      // 5. Query top recent IDs from timestamps table using status filter
+      // 6. Query top recent IDs from timestamps table using status filter
       final List<String> recentIds = await SqliteHelper.getTopRecentIds(
         dbName,
         limit,
         filter: filter,
       );
 
-      // 6. Look up raw strings from cache map
+      // 7. Look up raw strings from cache map
       final List<Map<String, String>> results = [];
       for (var id in recentIds) {
         final val = tableCache[id];

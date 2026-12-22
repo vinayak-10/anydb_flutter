@@ -81,6 +81,13 @@ abstract class GenInterface {
     return null;
   }
 
+  dynamic invokeValue({
+    required String method,
+    required Map<String, dynamic> parameters,
+  }) {
+    return null;
+  }
+
   Map<String, dynamic> get() {
     return {"Unknown": "Undefined"};
   }

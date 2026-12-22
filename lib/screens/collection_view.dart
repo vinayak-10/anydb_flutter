@@ -1514,10 +1514,21 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
   Future<void> _init({bool forced = false}) async {
     await widget.db.initDb(forced: forced, filter: [_currentFilter]);
 
-    // Retrieve business unique key name dynamically for draft labeling
-    _activeBusinessKeyName = await SqliteHelper.getBusinessUniqueKey(
-      widget.schemaTitle,
+    // Retrieve business unique key name under db.key (with one-time migration from legacy schemaTitle key)
+    String? businessKey = await SqliteHelper.getBusinessUniqueKey(
+      widget.db.key,
     );
+    if (businessKey == null || businessKey.isEmpty) {
+      final legacyKey = await SqliteHelper.getBusinessUniqueKey(
+        widget.schemaTitle,
+      );
+      if (legacyKey != null && legacyKey.isNotEmpty) {
+        businessKey = legacyKey;
+        await SqliteHelper.setBusinessUniqueKey(widget.db.key, legacyKey);
+        await SqliteHelper.recomputeBusinessKeys(widget.db.key, legacyKey);
+      }
+    }
+    _activeBusinessKeyName = businessKey;
 
     final bool empty = await widget.db.isEmpty();
     if (mounted) {
@@ -2300,7 +2311,7 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
 
   Future<void> _handleCardAction(String action, ElementModel element) async {
     if (action == 'archive') {
-      await widget.db.markArchive(element);
+      await widget.db.markArchive(element, reloadFilter: [_currentFilter]);
       if (_selectedElementForDetail?.key == element.key) {
         _selectedElementForDetail = null;
       }
@@ -2309,13 +2320,13 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
           context,
           "Record archived successfully.",
           onUndo: () async {
-            await widget.db.restore(element);
+            await widget.db.restore(element, reloadFilter: [_currentFilter]);
             _init(forced: true);
           },
         );
       }
     } else if (action == 'restore') {
-      await widget.db.restore(element);
+      await widget.db.restore(element, reloadFilter: [_currentFilter]);
       if (_selectedElementForDetail?.key == element.key) {
         _selectedElementForDetail = null;
       }
@@ -2328,7 +2339,7 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
         "This will move the record to the 'Deleted' bin for 5 days before it is permanently purged.",
       );
       if (confirmed) {
-        await widget.db.markDelete(element);
+        await widget.db.markDelete(element, reloadFilter: [_currentFilter]);
         if (_selectedElementForDetail?.key == element.key) {
           _selectedElementForDetail = null;
         }
@@ -2337,7 +2348,7 @@ class _DatabaseViewState extends ConsumerState<_DatabaseView>
             context,
             "Record moved to trash bin.",
             onUndo: () async {
-              await widget.db.restore(element);
+              await widget.db.restore(element, reloadFilter: [_currentFilter]);
               _init(forced: true);
             },
           );

@@ -644,10 +644,19 @@ void _showAdvancedModal(
                       return const SizedBox.shrink();
                     }
 
+                    final dbKey = activeDb.key;
                     return FutureBuilder<String?>(
-                      future: SqliteHelper.getBusinessUniqueKey(
-                        resolvedSchemaName,
-                      ),
+                      future: () async {
+                        final current = await SqliteHelper.getBusinessUniqueKey(
+                          dbKey,
+                        );
+                        if (current != null && current.isNotEmpty) {
+                          return current;
+                        }
+                        return SqliteHelper.getBusinessUniqueKey(
+                          resolvedSchemaName,
+                        );
+                      }(),
                       builder: (context, snapshot) {
                         if (snapshot.connectionState ==
                             ConnectionState.waiting) {
@@ -765,7 +774,11 @@ void _showAdvancedModal(
                                 onChanged: (newVal) async {
                                   if (newVal != null) {
                                     await SqliteHelper.setBusinessUniqueKey(
-                                      resolvedSchemaName,
+                                      dbKey,
+                                      newVal,
+                                    );
+                                    await SqliteHelper.recomputeBusinessKeys(
+                                      dbKey,
                                       newVal,
                                     );
                                     setStateDropdown(() {

@@ -408,6 +408,76 @@ class SqliteHelper {
     );
   }
 
+  static Future<int> recomputeBusinessKeys(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    if (kIsWeb) return 0;
+    try {
+      return await IsolateWorker.instance.execute<int>(
+        'dbRecomputeBusinessKeys',
+        {'dbName': dbName, 'businessKeyName': businessKeyName},
+      );
+    } catch (e) {
+      debugPrint(
+        "SqliteHelper.recomputeBusinessKeys Isolate error, falling back to direct update: $e",
+      );
+      return await recomputeBusinessKeysRaw(dbName, businessKeyName);
+    }
+  }
+
+  static Future<int> recomputeBusinessKeysRaw(
+    String dbName,
+    String businessKeyName,
+  ) async {
+    if (kIsWeb) return 0;
+    final db = await _database;
+    final tableName = _fileService.sanitizeName(dbName);
+    await initTable(dbName);
+
+    final rows = db.select(
+      'SELECT id, business_key_value, value FROM "$tableName"',
+    );
+    int updatedCount = 0;
+
+    db.execute('BEGIN TRANSACTION');
+    try {
+      final stmt = db.prepare(
+        'UPDATE "$tableName" SET business_key_value = ? WHERE id = ?',
+      );
+      for (final row in rows) {
+        final id = row['id'] as String;
+        final currentKey = row['business_key_value'] as String?;
+        final valueStr = row['value'] as String?;
+        if (valueStr == null) continue;
+        try {
+          final decoded = jsonDecode(valueStr);
+          if (decoded is Map) {
+            final newKey = _extractBusinessKeyValueSync(
+              businessKeyName,
+              Map<String, dynamic>.from(decoded),
+              id,
+            );
+            if (newKey != currentKey) {
+              stmt.execute([newKey, id]);
+              updatedCount++;
+            }
+          }
+        } catch (e) {
+          debugPrint(
+            "SqliteHelper.recomputeBusinessKeysRaw skipped row $id: $e",
+          );
+        }
+      }
+      stmt.dispose();
+      db.execute('COMMIT');
+    } catch (e) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+    return updatedCount;
+  }
+
   static Future<List<Map<String, dynamic>>> getAllRaw(String dbName) async {
     final db = await _database;
     final tableName = _fileService.sanitizeName(dbName);
